@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TaxOrchestra: W-2s in, Form 1040 out</title>
+<meta name="description" content="A demonstration that reads W-2 and 1099 PDFs and fills a real IRS Form 1040.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>TaxOrchestra</h1>
+    <p>Reads W-2s and 1099s and fills in a real IRS Form 1040.</p>
+  </header>
+
+  <p class="notice"><strong>Made-up documents only.</strong> This is a demonstration, not tax
+  software. Don't upload real tax forms, and don't file what it produces. Uploads are deleted as
+  soon as your form is ready.</p>
+
+  <form id="form">
+    <fieldset>
+      <legend>Documents</legend>
+      <label for="documents">W-2 or 1099 PDFs (one document per PDF, up to 5, 1 MB each)</label>
+      <input id="documents" name="documents" type="file" accept="application/pdf" multiple>
+      <p class="row">
+        <button type="button" id="use-samples" class="secondary">Use the sample documents</button>
+        <span>or look at them first: <a href="/samples/w2-northwind.pdf">W-2</a>,
+        <a href="/samples/1099int-cedar-ridge.pdf">1099-INT</a></span>
+      </p>
+      <p id="chosen" role="status"></p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Taxpayer</legend>
+      <div class="grid">
+        <div><label for="first_name">First name</label>
+          <input id="first_name" name="first_name" value="Dana" maxlength="40" required></div>
+        <div><label for="last_name">Last name</label>
+          <input id="last_name" name="last_name" value="Whitfield" maxlength="40" required></div>
+        <div><label for="ssn">Made-up SSN</label>
+          <input id="ssn" name="ssn" value="900-12-3456" inputmode="numeric" autocomplete="off"
+            aria-describedby="ssn-help" required>
+          <small id="ssn-help">Starts with 9, and matches the one on the W-2.</small></div>
+        <div><label for="filing_status">Filing status</label>
+          <select id="filing_status" name="filing_status">
+            <option value="single">Single</option>
+            <option value="married_filing_jointly">Married filing jointly</option>
+            <option value="married_filing_separately">Married filing separately</option>
+            <option value="head_of_household">Head of household</option>
+            <option value="qualifying_surviving_spouse">Qualifying surviving spouse</option>
+          </select></div>
+        <div class="wide"><label for="street">Street</label>
+          <input id="street" name="street" value="418 Larkspur Lane" maxlength="60" required></div>
+        <div><label for="city">City</label>
+          <input id="city" name="city" value="Silver Spring" maxlength="40" required></div>
+        <div class="pair">
+          <div><label for="state">State</label>
+            <input id="state" name="state" value="MD" maxlength="2" required></div>
+          <div><label for="zip_code">ZIP code</label>
+            <input id="zip_code" name="zip_code" value="20910" maxlength="10" required></div>
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset id="spouse" hidden disabled>
+      <legend>Spouse</legend>
+      <div class="grid">
+        <div><label for="spouse_first_name">First name</label>
+          <input id="spouse_first_name" name="spouse_first_name" value="Robin" maxlength="40" required></div>
+        <div><label for="spouse_last_name">Last name</label>
+          <input id="spouse_last_name" name="spouse_last_name" value="Whitfield" maxlength="40" required></div>
+        <div><label for="spouse_ssn">Made-up SSN</label>
+          <input id="spouse_ssn" name="spouse_ssn" value="900-45-6789" inputmode="numeric"
+            autocomplete="off" required></div>
+      </div>
+    </fieldset>
+
+    <button type="submit" id="submit">Fill in the 1040</button>
+  </form>
+
+  <div id="error" role="alert" hidden></div>
+
+  <section id="result" aria-live="polite" hidden>
+    <h2>Your Form 1040 is ready</h2>
+    <p id="summary"></p>
+    <p><a id="download" class="button" download="f1040-filled.pdf">Download the filled form</a></p>
+    <ul id="warnings"></ul>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Line</th><th class="amount">Amount</th><th>Where it came from</th></tr></thead>
+        <tbody id="lines"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer><a href="/docs">API</a> <a href="https://github.com/KrishB-2005/taxorchestra">Source code</a></footer>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+# An allowlist. Anything not named here stays out of the image.
+*
+!pyproject.toml
+!README.md
+!requirements.lock
+!src
+!data/forms/f1040.pdf
+**/__pycache__
+**/*.py[cod]

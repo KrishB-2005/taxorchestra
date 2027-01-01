@@ -20,7 +20,17 @@ import time
 from pathlib import Path
 from typing import Any, Protocol
 
-CACHE_SCHEMA_VERSION = 1
+# Bump when the payload shape changes *or* when the mapper's logic changes in a
+# way that alters what it resolves. The digest only says the blank form is the
+# same; it cannot know the code that read it has been fixed, so without this a
+# corrected mapper would keep serving the catalog the broken one cached.
+#   2: checkbox labels are read from the right of the box, not the left, and a
+#      checkbox no longer takes the key of a money line it happens to sit on.
+#   3: stated captions win over recovered ones, and the spouse's last name has
+#      its own key instead of sharing the taxpayer's.
+#   4: lines 8, 11b, 18 and 22 have keys; they were computed or implied by later
+#      lines but left blank on the form.
+CACHE_SCHEMA_VERSION = 4
 
 
 class MappingCache(Protocol):
