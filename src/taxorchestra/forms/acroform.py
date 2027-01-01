@@ -167,6 +167,7 @@ def recover_label(
     widget: Widget,
     runs: list[TextRun],
     left_bound: float = 0.0,
+    right_bound: float = float("inf"),
 ) -> RecoveredLabel:
     """Recover the human-readable label for a widget from surrounding text.
 
@@ -179,6 +180,14 @@ def recover_label(
     "2a Tax-exempt interest ___  b Taxable interest ___". Without a bound the
     right-hand box collects the left-hand box's label too. Callers pass the
     right edge of the preceding widget on the same row.
+
+    A checkbox is the exception to "the label is on the left": the IRS prints
+    the box first and its label after it ("[ ] Single   [ ] Head of household").
+    Looking left from the Head of household box finds the word "Single", which
+    is how choosing Single once ticked Head of household. So for a checkbox the
+    prose to its right, up to `right_bound` (the next widget on the row), wins
+    when there is any. Boxes that really are labelled from the left ("...,
+    check here [ ]") have nothing to their right and keep the left-hand text.
     """
     same_row = [
         r
@@ -206,6 +215,23 @@ def recover_label(
         label.fragments.append(text.rstrip(". ").strip())
 
     label.fragments = [f for f in label.fragments if f]
+
+    if widget.field_type == "/Btn":
+        after = sorted(
+            (
+                r
+                for r in runs
+                if abs(r.y - widget.center_y) <= BASELINE_TOLERANCE_PT
+                and widget.x1 <= r.x < right_bound
+            ),
+            key=lambda r: r.x,
+        )
+        trailing = [
+            r.text.rstrip(". ").strip() for r in after if not _LINE_LABEL.match(r.text)
+        ]
+        trailing = [f for f in trailing if f]
+        if trailing:
+            label.fragments = trailing
     return label
 
 
@@ -225,6 +251,26 @@ def row_left_bounds(widgets: list[Widget]) -> dict[str, float]:
             and other.x1 <= widget.x0
         ]
         bounds[widget.acro_name] = max((o.x1 for o in same_row), default=0.0)
+    return bounds
+
+
+def row_right_bounds(widgets: list[Widget]) -> dict[str, float]:
+    """Right clipping bound for each widget: the next widget along its row.
+
+    The mirror of `row_left_bounds`, used for checkboxes, whose label follows
+    the box. Without it the Single box would read on past its own label into
+    the Head of household box's.
+    """
+    bounds: dict[str, float] = {}
+    for widget in widgets:
+        same_row = [
+            other
+            for other in widgets
+            if other is not widget
+            and abs(other.center_y - widget.center_y) <= BASELINE_TOLERANCE_PT
+            and other.x0 >= widget.x1
+        ]
+        bounds[widget.acro_name] = min((o.x0 for o in same_row), default=float("inf"))
     return bounds
 
 

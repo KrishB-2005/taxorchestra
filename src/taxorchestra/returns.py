@@ -131,6 +131,7 @@ def compute_return(
         total_income,
         "Line 9 less line 10 adjustments (none for this return)",
     )
+    add("11b", "adjusted_gross_income_page2", agi, "Line 11, carried to page 2")
 
     # ---- deductions ----------------------------------------------------
     deduction = add(
@@ -160,7 +161,15 @@ def compute_return(
         taxdata.ordinary_income_tax(taxable_income, taxpayer.filing_status),
         f"Ordinary-income brackets for {taxpayer.filing_status.value}",
     )
-    tax_total = add("24", "tax_total", tax, "Line 16; no additional taxes on this return")
+    before_credits = add(
+        "18", "tax_before_credits", tax, "Line 16; line 17 is zero for this return"
+    )
+    after_credits = add(
+        "22", "tax_after_credits", before_credits, "Line 18; no credits claimed on this return"
+    )
+    tax_total = add(
+        "24", "tax_total", after_credits, "Line 22; no additional taxes on this return"
+    )
 
     # ---- payments ------------------------------------------------------
     withholding_w2 = add(

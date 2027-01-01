@@ -150,6 +150,8 @@ class Orchestrator:
 
         if taxpayer.spouse_first_name:
             put("spouse_first_name", taxpayer.spouse_first_name)
+        if taxpayer.spouse_last_name:
+            put("spouse_last_name", taxpayer.spouse_last_name)
         if taxpayer.spouse_ssn:
             put("spouse_ssn", taxpayer.spouse_ssn)
 

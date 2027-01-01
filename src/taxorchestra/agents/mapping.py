@@ -53,15 +53,29 @@ _BARE_LETTER = re.compile(r"^[a-z]$")
 # run, so no amount of geometry will find it. Rather than let the model guess at
 # an empty label, the known gaps are stated outright, keyed by form so that a
 # 1040 override cannot leak onto a schedule that happens to reuse a field name.
+#
+# These win over whatever caption the geometry finds above the box. How much
+# text pypdf recovers changes between releases: 4.2 found nothing above lines 16
+# and 35a, 7.4 finds the line number of the row above, and "15" is not a better
+# label for line 16 than the one written here.
 CAPTION_GAPS: dict[str, dict[str, str]] = {
     "f1040": {
         "f1_24[0]": "ZIP code",
+        # Both name rows are captioned "Last name", so the spouse's box resolves
+        # to the taxpayer's key. by_key() keeps one field per key, and the loser
+        # was the taxpayer's own box: their last name went in the spouse's.
+        "f1_18[0]": "If joint return, spouse's last name",
         # Line 16's amount box sits in the money column, but its label "16 Tax"
         # is separated from it by the Form 8814/4972 checkboxes. The column
         # clipping that stops line 2b stealing 2a's label cuts this one off too,
         # and loosening the clip would reintroduce the worse bug. (The small box
         # at f2_07 on the same row is the "other form" name field.)
         "f2_08[0]": "16 Tax",
+        # Line 35a is the same shape: "Amount of line 34 you want refunded to
+        # you. If Form 8888 is attached, check here [ ]  35a [____]". The Form
+        # 8888 checkbox stands between the sentence and the amount box, so the
+        # clip leaves the box with nothing but its line number.
+        "f2_31[0]": "Amount of line 34 you want refunded to you",
     },
 }
 
@@ -179,8 +193,15 @@ class FormMappingAgent:
         # Clip each widget's label search at its left-hand neighbour on the
         # row, so two-column lines ("2a … b …") don't bleed into each other.
         bounds = acroform.row_left_bounds(widgets)
+        # Checkboxes read the other way: box first, label after it.
+        right_bounds = acroform.row_right_bounds(widgets)
         for widget in widgets:
-            label = acroform.recover_label(widget, runs, bounds[widget.acro_name])
+            label = acroform.recover_label(
+                widget,
+                runs,
+                bounds[widget.acro_name],
+                right_bounds[widget.acro_name],
+            )
             drafts.append(
                 FieldMapping(
                     acro_name=widget.acro_name,
@@ -216,11 +237,9 @@ class FormMappingAgent:
         for widget, draft in zip(widgets, drafts, strict=True):
             if draft.label_text:
                 continue
-            caption = acroform.recover_caption_above(widget, runs)
+            caption = CAPTION_GAPS.get(form_id, {}).get(widget.acro_name.split(".")[-1])
             if caption is None:
-                caption = CAPTION_GAPS.get(form_id, {}).get(
-                    widget.acro_name.split(".")[-1]
-                )
+                caption = acroform.recover_caption_above(widget, runs)
             if caption:
                 draft.label_text = caption
                 draft.phase = 3

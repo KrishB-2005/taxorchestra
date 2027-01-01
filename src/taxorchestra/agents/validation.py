@@ -17,6 +17,7 @@ from decimal import Decimal
 from taxorchestra.knowledge.store import KnowledgeStore
 from taxorchestra.models import (
     W2,
+    FilingStatus,
     Form1040Return,
     Form1099NEC,
     Severity,
@@ -186,15 +187,18 @@ class ValidationAgent:
     ) -> list[ValidationIssue]:
         issues: list[ValidationIssue] = []
 
-        expected_ssn = return_.taxpayer.ssn.replace("-", "")
+        taxpayer = return_.taxpayer
+        expected_ssns = {taxpayer.ssn.replace("-", "")}
+        if taxpayer.filing_status is FilingStatus.MARRIED_JOINTLY and taxpayer.spouse_ssn:
+            expected_ssns.add(taxpayer.spouse_ssn.replace("-", ""))
         for doc in documents:
             if isinstance(doc, W2):
-                if doc.employee_ssn.replace("-", "") != expected_ssn:
+                if doc.employee_ssn.replace("-", "") not in expected_ssns:
                     issues.append(
                         self._error(
                             "taxpayer_ssn",
                             f"W-2 from {doc.employer_name} shows SSN "
-                            f"{doc.employee_ssn}, which does not match the return",
+                            f"{doc.employee_ssn}, which does not match anyone on the return",
                             "social security number must match W-2",
                         )
                     )

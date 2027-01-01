@@ -1,0 +1,20 @@
+# What `gcloud run deploy --source .` uploads. An allowlist, like .dockerignore.
+#
+# This file has to exist. Without it gcloud follows .gitignore, which leaves out
+# the blank form the image needs and uploads every untracked file it does not
+# mention. Do not include .gitignore from here: the last match wins, and its
+# data/forms/*.pdf rule would drop the form again.
+/*
+!/Dockerfile
+!/.dockerignore
+!/pyproject.toml
+!/README.md
+!/requirements.lock
+!/src/
+!/data/
+/data/*
+!/data/forms/
+/data/forms/*
+!/data/forms/f1040.pdf
+__pycache__/
+*.py[cod]

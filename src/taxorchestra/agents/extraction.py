@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Literal
 
 from pypdf import PdfReader
 
@@ -33,6 +34,7 @@ from taxorchestra.models import (
     Form1099INT,
     Form1099NEC,
     SourceDocument,
+    StrictModel,
 )
 
 # Amounts print with thousands separators and an optional currency symbol.
@@ -52,9 +54,50 @@ def _find(pattern: str, text: str) -> re.Match | None:
     return re.search(pattern, text, re.IGNORECASE)
 
 
+# A W-2 or 1099 carries a few thousand characters, instructions included.
+MAX_TEXT_CHARS = 20_000
+
+
 def _text_of(path: Path) -> str:
-    reader = PdfReader(str(path))
-    return "\n".join(page.extract_text() or "" for page in reader.pages)
+    """The document's text, one printed line per line, with runs of spaces closed up.
+
+    The patterns below try every way of splitting a run of whitespace, so their
+    running time grows with the square of its length: a 1 KB PDF holding 300,000
+    spaces used to keep one busy for minutes. Closing the runs up and capping the
+    total bounds that, and no pattern depends on how wide a gap is.
+    """
+    lines: list[str] = []
+    size = 0
+    for page in PdfReader(str(path)).pages:
+        for raw in (page.extract_text() or "").splitlines():
+            # Not re.sub: matching the runs is what is slow in the first place.
+            line = " ".join(raw.split())
+            if not line:
+                continue
+            lines.append(line)
+            size += len(line) + 1
+            if size > MAX_TEXT_CHARS:
+                # Not cut short: a cut can land inside an amount, or before one.
+                raise ValueError(f"{path.name}: too much text for a W-2 or 1099")
+    return "\n".join(lines)
+
+
+class AnyDocument(StrictModel):
+    """What a model is asked for when nothing in the text says which form it is."""
+
+    form: Literal["w2", "1099-int", "1099-div", "1099-nec", "other"]
+    w2: W2 | None = None
+    form_1099_int: Form1099INT | None = None
+    form_1099_div: Form1099DIV | None = None
+    form_1099_nec: Form1099NEC | None = None
+
+    def record(self) -> SourceDocument | None:
+        return {
+            "w2": self.w2,
+            "1099-int": self.form_1099_int,
+            "1099-div": self.form_1099_div,
+            "1099-nec": self.form_1099_nec,
+        }.get(self.form)
 
 
 SYSTEM_PROMPT = """\
@@ -76,9 +119,13 @@ class ExtractionAgent:
     def extract(self, path: str | Path) -> ExtractionResult:
         source = Path(path)
         text = _text_of(source)
+        if self._holds_several(text):
+            # Each pattern takes its first match, so two documents in one file
+            # would be blended into one record with nobody's figures.
+            raise ValueError(f"{source.name}: more than one document in the file")
         kind = self._classify(text)
 
-        record = self._from_text(kind, text)
+        record = self._from_text(kind or DocumentKind.W2, text)
         if record is not None:
             return ExtractionResult(
                 document=record,
@@ -89,7 +136,8 @@ class ExtractionAgent:
 
         if self.llm is None:
             raise ValueError(
-                f"{source.name}: the text layer did not yield a {kind.value} and no "
+                f"{source.name}: the text layer did not yield a "
+                f"{kind.value if kind else 'known document'} and no "
                 "model provider is configured — rerun with --provider anthropic"
             )
 
@@ -101,7 +149,23 @@ class ExtractionAgent:
     # -- classification --------------------------------------------------
 
     @staticmethod
-    def _classify(text: str) -> DocumentKind:
+    def _holds_several(text: str) -> bool:
+        """Different issuers, or different box 1 amounts.
+
+        Distinct values rather than a count of labels: one W-2 is often printed
+        several times over, as Copy B, C and 2.
+        """
+        issuers = re.findall(r"(?:employer\s*ein|payer\s*tin):\s*([\d-]+)", text, re.IGNORECASE)
+        # Every box is matched, not just box 1, so that "Box 1b - Qualified (part
+        # of box 1a): 600" is used up as box 1b and its mention is not a second 1a.
+        boxes = re.finditer(rf"box\s*(\d+[a-z]?)\b[^\n:]*:\s*{_MONEY}", text, re.IGNORECASE)
+        amounts = {
+            Decimal(m[2].replace(",", "")) for m in boxes if m[1].lower() in ("1", "1a")
+        }
+        return len(set(issuers)) > 1 or len(amounts) > 1
+
+    @staticmethod
+    def _classify(text: str) -> DocumentKind | None:
         lowered = text.lower()
         if "1099-nec" in lowered or "nonemployee compensation" in lowered:
             return DocumentKind.NEC_1099
@@ -109,7 +173,9 @@ class ExtractionAgent:
             return DocumentKind.DIV_1099
         if "1099-int" in lowered or "interest income" in lowered:
             return DocumentKind.INT_1099
-        return DocumentKind.W2
+        if re.search(r"\bw-?2\b", lowered) or "wage and tax statement" in lowered:
+            return DocumentKind.W2
+        return None
 
     # -- text-layer strategy ---------------------------------------------
 
@@ -213,21 +279,30 @@ class ExtractionAgent:
         DocumentKind.NEC_1099: Form1099NEC,
     }
 
-    def _from_model(self, kind: DocumentKind, source: Path) -> ExtractionResult:
-        schema = self._SCHEMAS[kind]
+    def _from_model(self, kind: DocumentKind | None, source: Path) -> ExtractionResult:
         assert self.llm is not None
+        if kind is not None:
+            schema = self._SCHEMAS[kind]
+            user = f"This is a {kind.value.upper()}. Return its contents as structured data."
+        else:
+            # A scan has no text to classify. Calling it a W-2 regardless would
+            # file somebody's interest as wages.
+            schema = AnyDocument
+            user = (
+                "Say which form this is and fill in only the record for that form. "
+                "If it is not a W-2, 1099-INT, 1099-DIV or 1099-NEC, or the file holds "
+                'more than one different document, answer "other" and fill in none.'
+            )
         try:
             record = self.llm.parse(
-                system=SYSTEM_PROMPT,
-                user=(
-                    f"This is a {kind.value.upper()}. Return its contents as "
-                    "structured data."
-                ),
-                schema=schema,
-                pdf=source.read_bytes(),
+                system=SYSTEM_PROMPT, user=user, schema=schema, pdf=source.read_bytes()
             )
         except LLMError as exc:
             raise ValueError(f"{source.name}: extraction failed — {exc}") from exc
+        if isinstance(record, AnyDocument):
+            record = record.record()
+            if record is None:
+                raise ValueError(f"{source.name}: not a W-2 or 1099")
 
         return ExtractionResult(
             document=record,

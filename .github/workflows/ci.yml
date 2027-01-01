@@ -19,7 +19,7 @@ jobs:
           cache: pip
 
       - name: Install
-        run: pip install -e ".[dev]"
+        run: pip install -e ".[api,gcp,dev]"
 
       - name: Lint
         run: ruff check .
@@ -52,3 +52,18 @@ jobs:
 
       - name: Benchmark
         run: taxorchestra benchmark
+
+      # The tests cannot see a missing file in the image or a memory limit that
+      # only Linux enforces, so file one return through the real container.
+      - name: Container
+        run: |
+          docker build -t taxorchestra .
+          docker run -d --name app -p 8080:8080 --memory 2g taxorchestra
+          curl --silent --fail --retry 20 --retry-delay 1 --retry-all-errors localhost:8080/health
+          taxorchestra samples --out samples
+          curl --silent --fail-with-body localhost:8080/returns \
+            -H "Accept: application/pdf" -o filled.pdf \
+            -F first_name=Dana -F last_name=Whitfield -F ssn=900-12-3456 \
+            -F "street=418 Larkspur Lane" -F "city=Silver Spring" -F state=MD -F zip_code=20910 \
+            -F documents=@samples/w2-northwind.pdf || { docker logs app; exit 1; }
+          head -c 5 filled.pdf | grep -q '%PDF-'

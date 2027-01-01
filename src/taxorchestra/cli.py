@@ -27,6 +27,7 @@ for _stream in (sys.stdout, sys.stderr):
 import typer
 from dotenv import load_dotenv
 
+from taxorchestra import taxdata
 from taxorchestra.agents.extraction import ExtractionAgent
 from taxorchestra.agents.mapping import FormMappingAgent
 from taxorchestra.agents.orchestrator import Orchestrator
@@ -39,6 +40,7 @@ from taxorchestra.models import Address, FilingStatus, Taxpayer
 from taxorchestra.samples import SAMPLE_SSN, write_sample_documents
 
 IRS_PDF_BASE = "https://www.irs.gov/pub/irs-pdf"
+IRS_PRIOR_BASE = "https://www.irs.gov/pub/irs-prior"
 DEFAULT_TEMPLATE = "data/forms/f1040.pdf"
 
 app = typer.Typer(
@@ -65,28 +67,51 @@ def fetch_form(
     ] = "f1040",
     out_dir: Annotated[Path, typer.Option(help="Where to save it.")] = Path("data/forms"),
 ) -> None:
-    """Download a blank IRS form.
+    """Download a blank IRS form for the tax year this project computes.
 
     Not vendored into the repo: these are government PDFs reissued every tax
-    year, and the mapping cache is keyed on the file's digest so a new revision
-    is picked up automatically.
+    year. Each December f1040.pdf becomes the next year's form, with lines moved,
+    so the year's own copy is asked for first. Forms that are not reissued yearly
+    (W-9, Schedule 8812) have no such copy, and the current one is the right one.
     """
-    url = f"{IRS_PDF_BASE}/{form}.pdf"
     out = out_dir / f"{form}.pdf"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    typer.echo(f"fetching {url}")
-    try:
-        with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310
-            out.write_bytes(response.read())
-    except urllib.error.HTTPError as exc:
+    content = None
+    for url in (
+        f"{IRS_PRIOR_BASE}/{form}--{taxdata.TAX_YEAR}.pdf",
+        f"{IRS_PDF_BASE}/{form}.pdf",
+    ):
+        typer.echo(f"fetching {url}")
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310
+                content = response.read()
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                continue
+            typer.secho(
+                f"irs.gov returned {exc.code} for {form}.pdf", fg=typer.colors.RED, err=True
+            )
+            raise typer.Exit(code=1) from exc
+    if content is None:
         typer.secho(
-            f"irs.gov returned {exc.code} for {form}.pdf — check the form id",
+            f"irs.gov has no {form}.pdf — check the form id", fg=typer.colors.RED, err=True
+        )
+        raise typer.Exit(code=1)
+
+    # Checked before it replaces a copy that may be the right one.
+    out.parent.mkdir(parents=True, exist_ok=True)
+    partial = out.with_suffix(".partial")
+    partial.write_bytes(content)
+    year = acroform.detect_form_year(partial)
+    if form == "f1040" and year != taxdata.TAX_YEAR:
+        partial.unlink()
+        typer.secho(
+            f"irs.gov sent the {year} form, but the tax tables are for {taxdata.TAX_YEAR}",
             fg=typer.colors.RED,
             err=True,
         )
-        raise typer.Exit(code=1) from exc
-
-    year = acroform.detect_form_year(out)
+        raise typer.Exit(code=1)
+    partial.replace(out)
     widgets = len(acroform.load_widgets(out))
     typer.echo(
         f"saved {out} ({out.stat().st_size:,} bytes, {widgets} fields"
@@ -109,7 +134,9 @@ def samples(
 @app.command("map")
 def map_fields(
     template: Annotated[Path, typer.Option(help="Blank form to map.")] = Path(DEFAULT_TEMPLATE),
-    provider: Annotated[str | None, typer.Option(help="anthropic | bedrock | fixture")] = None,
+    provider: Annotated[
+        str | None, typer.Option(help="anthropic | bedrock | gemini | fixture")
+    ] = None,
     cache: Annotated[str | None, typer.Option(help="sqlite | dynamodb | memory")] = None,
     no_cache: Annotated[bool, typer.Option("--no-cache", help="Force re-resolution.")] = False,
     show: Annotated[int, typer.Option(help="How many resolved fields to print.")] = 25,
@@ -155,7 +182,9 @@ def file_return(
     out: Annotated[Path, typer.Option(help="Where to write the filled return.")] = Path(
         "out/f1040-filled.pdf"
     ),
-    provider: Annotated[str | None, typer.Option(help="anthropic | bedrock | fixture")] = None,
+    provider: Annotated[
+        str | None, typer.Option(help="anthropic | bedrock | gemini | fixture")
+    ] = None,
     cache: Annotated[str | None, typer.Option(help="sqlite | dynamodb | memory")] = None,
     allow_invalid: Annotated[
         bool, typer.Option("--allow-invalid", help="Write even if validation fails.")
@@ -238,7 +267,9 @@ def interview(
     save: Annotated[
         Path | None, typer.Option(help="Save answers so you can rerun without retyping.")
     ] = None,
-    provider: Annotated[str | None, typer.Option(help="anthropic | bedrock | fixture")] = None,
+    provider: Annotated[
+        str | None, typer.Option(help="anthropic | bedrock | gemini | fixture")
+    ] = None,
     cache: Annotated[str | None, typer.Option(help="sqlite | dynamodb | memory")] = None,
 ) -> None:
     """Fill the form by answering questions. Writes a PDF; files nothing."""

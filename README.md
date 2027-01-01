@@ -18,7 +18,7 @@ Form 1040 — tax year 2025
   line 25a  withholding_w2                         11,894
   line 37   amount_owed                               176
 
-wrote out/f1040-filled.pdf  (22/22 fields, 1.63s, cache_hit=False)
+wrote out/f1040-filled.pdf  (25/25 fields, 1.03s, cache_hit=False)
 ```
 
 > **This is not tax software.** It is a document-automation demonstration. It
@@ -73,7 +73,7 @@ Five phases, cheapest first:
 | 4. Table | Groups what is left into columns and takes the header printed above each. The schedules are mostly tables of identical boxes with no per-row label | free |
 | 5. Semantic | Hands the recovered label to Claude, gets back a canonical `snake_case` key and a field type | one call per **distinct label** |
 
-On the 2025 form the free phases recover a label for 162 of 199 fields without
+On the 2025 form the free phases recover a worded label for 177 of 199 fields without
 a single model call; the semantic phase names them.
 
 Two things that look like details and are not:
@@ -90,25 +90,26 @@ omission; a wrong box is a silent error.
 ## It is not a 1040 tool
 
 Nothing in the mapping is specific to the 1040 — the phases run against any
-fillable IRS PDF. Measured across eleven real forms pulled from irs.gov:
+fillable IRS PDF. Measured across eleven real forms pulled from irs.gov, counting
+only labels with words in them, not a stray line number or symbol:
 
 | Form | Fields | Label recovered |
 |---|---|---|
-| 1040 | 199 | 81% |
-| Schedule B | 72 | **100%** |
-| Schedule C | 105 | 90% |
+| 1040 | 199 | 89% |
+| Schedule B | 72 | 88% |
+| Schedule C | 105 | 87% |
 | Schedule SE | 27 | **100%** |
-| Schedule SR | 27 | 93% |
+| Schedule SR | 27 | 96% |
 | Form 2441 | 72 | 79% |
-| W-9 | 23 | 78% |
-| Schedule 1 / 2 / 3 | 173 | 62-66% |
-| Form 8812 | 38 | 58% |
-| **Total** | **736** | **80%** |
+| W-9 | 23 | 70% |
+| Schedule 1 / 2 / 3 | 173 | 79-89% |
+| Form 8812 | 38 | 61% |
+| **Total** | **736** | **85%** |
 
 Schedule B was 31% before the table phase: it is a two-column ledger of payer
 names and amounts, rows every 12pt, no per-row label anywhere — the label is a
 column header printed once at the top. Grouping leftover widgets into columns
-and reading the header above each took it to 100%, and gives every cell a row
+and reading the header above each closed most of that gap, and gives every cell a row
 index so it stays addressable:
 
 ```bash
@@ -144,8 +145,8 @@ Measured, `--provider fixture`, 199 widgets:
 
 | | time | model calls |
 |---|---|---|
-| Cold (resolve + compute + fill) | 1.63 s | 145 |
-| Warm (cached catalog) | 1.25 s | 0 |
+| Cold (resolve + compute + fill) | 0.99 s | 172 |
+| Warm (cached catalog) | 0.60 s | 0 |
 | Cached catalog read alone | **~2 ms** | 0 |
 
 The warm end-to-end time is dominated by parsing and rewriting a 220 KB PDF,
@@ -196,18 +197,18 @@ field it was meant to go in. Counting successful write calls would be measuring
 our own optimism — a field can be written and still not land.
 
 ```
-accuracy: 22/22 = 100.0%   mismatches=[]
+accuracy: 25/25 = 100.0%   mismatches=[]
 ```
 
 ```bash
 taxorchestra benchmark --json out/benchmark.json
 ```
 
-The full suite is 40 tests, all on the deterministic `fixture` provider — no API
+The full suite is 127 tests, all on the deterministic `fixture` provider — no API
 key, no spend:
 
 ```bash
-pytest          # 40 passed
+pytest          # 127 passed
 ```
 
 One of them caught a real bug worth keeping: `Decimal.quantize` defaults to
@@ -219,7 +220,7 @@ to round 50 cents **up**. `taxdata.to_dollars` uses `ROUND_HALF_UP`.
 ```bash
 git clone https://github.com/KrishB-2005/taxorchestra
 cd taxorchestra
-pip install -e ".[llm,api,dev]"
+pip install -e ".[llm,api,gcp,dev]"
 
 taxorchestra fetch-form        # pulls the blank 1040 from irs.gov
 taxorchestra samples           # synthetic W-2 + 1099-INT
@@ -236,7 +237,7 @@ taxorchestra file data/samples/generated/*.pdf --provider anthropic
 ```
 
 The blank form is not vendored — it is a government PDF reissued every tax year,
-and `fetch-form` gets the current one.
+and `fetch-form` gets the one for the year the tax tables cover.
 
 <details>
 <summary>Windows PowerShell</summary>
@@ -293,6 +294,19 @@ no IRS transmission path anywhere in this project — the only outputs are a PDF
 and, optionally, that answers file. Treat the PDF as a worksheet to check your
 real return against, not as a return.
 
+### In a browser
+
+```bash
+uvicorn taxorchestra.api:app   # then open http://127.0.0.1:8000
+                               # add --env-file .env to use your settings
+```
+
+The same pipeline behind a page and a small HTTP API: upload the documents, get
+the figures and the filled form back. It is built to sit on the public internet
+as a demonstration, so each return is prepared in its own process that is killed
+if it overstays, only SSNs from the never-issued range are accepted, and nothing
+is stored. [docs/cloud-run.md](docs/cloud-run.md) puts it on Google Cloud Run.
+
 ### Commands
 
 | | |
@@ -312,8 +326,10 @@ src/taxorchestra/
   agents/        extraction · mapping · validation · orchestrator
   forms/         AcroForm geometry, label recovery, fill
   knowledge/     IRS rule corpus + BM25 retrieval
-  llm/           anthropic | bedrock | fixture, behind one parse() call
+  llm/           anthropic | bedrock | gemini | fixture, behind one parse() call
   cache/         sqlite | dynamodb | memory
+  api.py         HTTP front end: limits, privacy, the web page
+  worker.py      one return in one disposable process, run by api.py
   returns.py     documents → 1040 line values (pure)
   taxdata.py     brackets, standard deduction, IRS rounding
   samples.py     synthetic W-2 / 1099 generation, incl. a small PDF writer
@@ -330,6 +346,6 @@ wrong refund.
   invalid by construction.
 - `samples.py` includes a ~60-line PDF writer rather than pulling in a rendering
   library that only the fixtures need.
-- Swappable infrastructure throughout: Claude API ↔ Bedrock, SQLite ↔ DynamoDB,
+- Swappable infrastructure throughout: Claude API ↔ Bedrock ↔ Gemini, SQLite ↔ DynamoDB,
   BM25 ↔ Elasticsearch. Nothing upstream changes when a deployment outgrows the
   local default.
